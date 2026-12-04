@@ -1254,7 +1254,6 @@ function routeFile(file) {
     // extension implies, which is what the image request sends.
     const image = file.type === kind.mimeType ? file : new File([file], file.name, { type: kind.mimeType });
     if (!handleImageSelect(image)) return;
-    showNotice(t('imageReady', currentLang));
   }
   updateDropZone();
   // The drop zone is gone now; a text file is ready at once, so focus moves
@@ -1374,7 +1373,8 @@ function setDocLoadingState(loading) {
  * Handle document translation
  */
 async function handleDocumentTranslate() {
-  if (!uploadedFile) {
+  const file = uploadedFile;
+  if (!file) {
     showError(t('selectFileFirst', currentLang));
     return;
   }
@@ -1385,11 +1385,13 @@ async function handleDocumentTranslate() {
 
   let content;
   try {
-    content = await uploadedFile.text();
+    content = await file.text();
   } catch (readError) {
     showError('Failed to read file: ' + (readError.message || 'Unknown error'));
     return;
   }
+
+  if (isProcessing || uploadedFile !== file) return;
 
   if (!content || content.trim().length === 0) {
     showError(t('fileEmpty', currentLang));
@@ -1413,6 +1415,7 @@ async function handleDocumentTranslate() {
     docTranslationPort = port;
 
     port.onMessage.addListener(async (msg) => {
+      if (docTranslationPort !== port) return;
       if (msg.type === 'progress') {
         updateProgress(msg.percent, msg.current, msg.total);
         return;
@@ -1420,13 +1423,15 @@ async function handleDocumentTranslate() {
       if (msg.type === 'error') {
         showError(msg.error);
         translationProgress.hidden = true;
-        try { port.disconnect(); } catch { /* already closed */ }
         docTranslationPort = null;
+        try { port.disconnect(); } catch { /* already closed */ }
         setDocLoadingState(false);
         resolve();
         return;
       }
       if (msg.type === 'done') {
+        docTranslationPort = null;
+        try { port.disconnect(); } catch { /* already closed */ }
         if (msg.cancelled) {
           showError(t('translationCancelled', currentLang));
           translationProgress.hidden = true;
@@ -1440,8 +1445,6 @@ async function handleDocumentTranslate() {
             translations: 1
           });
         }
-        try { port.disconnect(); } catch { /* already closed */ }
-        docTranslationPort = null;
         setDocLoadingState(false);
         resolve();
       }
@@ -1465,20 +1468,11 @@ async function handleDocumentTranslate() {
 /**
  * Handle cancel translation button click
  */
-async function handleCancelTranslation() {
+function handleCancelTranslation() {
+  if (!docTranslationPort) return;
   cancelTranslationBtn.disabled = true;
   cancelTranslationBtn.textContent = t('translationCancelled', currentLang);
-
-  // Prefer the active port so the background can short-circuit immediately
-  // without waiting for the cancel flag to be observed on the next chunk.
-  if (docTranslationPort) {
-    try { docTranslationPort.postMessage({ action: 'cancel' }); } catch { /* port closed */ }
-  }
-  try {
-    await chrome.runtime.sendMessage({ action: 'CANCEL_DOCUMENT_TRANSLATION' });
-  } catch {
-    // Silently handle cancel errors
-  }
+  try { docTranslationPort.postMessage({ action: 'cancel' }); } catch { /* port closed */ }
 }
 
 /**
@@ -1488,7 +1482,7 @@ function updateProgress(percent, current, total) {
   progressText.textContent = `${Math.round(percent)}%`;
   progressFill.style.width = `${percent}%`;
   if (total > 1) {
-    progressChunks.textContent = `${t('processingChunk', currentLang)} ${current} ${t('of', currentLang)} ${total}`;
+    progressChunks.textContent = `${t('completedChunks', currentLang)} ${current} ${t('of', currentLang)} ${total}`;
     progressChunks.hidden = false;
   } else {
     progressChunks.hidden = true;
@@ -1571,15 +1565,36 @@ function handleImageSelect(file) {
 
   // Show preview
   const reader = new FileReader();
-  reader.onload = (e) => {
-    previewImg.src = e.target.result;
+  const showReadFailure = () => {
+    if (selectedImage !== file) return;
+    clearImage();
+    showError(t('imageReadFailed', currentLang));
+    if (currentMode === 'docImage') dropZone.focus();
+  };
+  reader.onload = () => {
+    if (selectedImage !== file) return;
+    const dataUrl = reader.result;
+    if (typeof dataUrl !== 'string' || !dataUrl.split(',', 2)[1]) {
+      showReadFailure();
+      return;
+    }
+    previewImg.src = dataUrl;
     imagePreview.hidden = false;
     translateImageBtn.hidden = false;
     imageResult.hidden = true;
+    if (currentMode !== 'docImage') return;
+    showNotice(t('imageReady', currentLang));
     // The drop zone that had focus is gone; carry it to the next step.
     if (document.activeElement === document.body) translateImageBtn.focus();
   };
-  reader.readAsDataURL(file);
+  reader.onerror = showReadFailure;
+  reader.onabort = showReadFailure;
+  try {
+    reader.readAsDataURL(file);
+  } catch {
+    showReadFailure();
+    return false;
+  }
   return true;
 }
 
@@ -1597,27 +1612,6 @@ function clearImage() {
   updateDropZone();
 }
 
-/**
- * Read image file as base64
- * @param {File} file - Image file
- * @returns {Promise<string>} Base64 encoded image data
- */
-async function readImageAsBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      // Remove the data:image/...;base64, prefix
-      const base64 = reader.result.split(',')[1];
-      resolve(base64);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
-
-/**
- * Handle image translation
- */
 /**
  * Handle screenshot translate button click
  * Triggers screenshot capture on the active tab and closes popup
@@ -1654,12 +1648,14 @@ async function handleScreenshotTranslate() {
 }
 
 async function handleImageTranslate() {
-  if (!selectedImage) {
-    showError('Please select an image');
+  if (isProcessing) {
     return;
   }
 
-  if (isProcessing) {
+  // Translate the bytes already read for the preview.
+  const base64Data = previewImg.getAttribute('src')?.split(',', 2)[1];
+  if (!selectedImage || !base64Data) {
+    showError(t('imageReadFailed', currentLang));
     return;
   }
 
@@ -1668,20 +1664,18 @@ async function handleImageTranslate() {
   imageResult.hidden = true;
 
   try {
-    const base64Data = await readImageAsBase64(selectedImage);
-
     const response = await chrome.runtime.sendMessage({
       action: 'TRANSLATE_IMAGE',
       imageData: base64Data,
       mimeType: selectedImage.type
     });
 
-    if (response.error) {
-      showError(response.error);
+    if (!response || response.error) {
+      showError(response?.error || t('errorParseFailed', currentLang));
       return;
     }
 
-    displayImageResult(response);
+    await displayImageResult(response);
 
     // Update usage stats (analytics event logged in service worker)
     await updateUsageStats({
@@ -1723,10 +1717,8 @@ async function displayImageResult(result) {
   imageDirectionBadge.textContent = directionLabel(direction);
   imageDirectionBadge.hidden = !imageDirectionBadge.textContent;
 
-  // Show provider badge
-  await updateProviderBadge(imageProviderBadge);
-
   imageResult.hidden = false;
+  await updateProviderBadge(imageProviderBadge);
 }
 
 /**

@@ -9,13 +9,9 @@
  * the queue returns; when one fails the page reads storage again, so it never
  * shows a list that differs from what is stored.
  */
+import { getHistory, getPolishHistory, getDictionaryHistory } from '../lib/history.js';
 import {
-  getHistory, clearHistory,
-  getPolishHistory, clearPolishHistory,
-  getDictionaryHistory, clearDictionaryHistory
-} from '../lib/history.js';
-import {
-  getFavorites, addFavorite, removeFavorite, isFavorite,
+  getFavorites, isFavorite,
   getTheme, setTheme, getLanguage
 } from '../lib/storage.js';
 import { t, applyTranslations } from '../lib/i18n.js';
@@ -28,7 +24,8 @@ import { debounce } from '../lib/debounce.js';
 import { directionLabel } from '../lib/direction-label.js';
 import { dayGroupLabel } from '../lib/format.js';
 import { createUndoQueue } from '../lib/undo-queue.js';
-import { removeLibraryEntry, restoreLibraryEntry } from '../lib/library-actions.js';
+import { ACTIONS } from '../lib/constants.js';
+import { requestLibraryWrite } from '../lib/library-client.js';
 import { renderLibraryCard } from './card.js';
 import { openSidebar } from '../lib/platform.js';
 
@@ -66,8 +63,17 @@ let statusTextTimer = null;
 let undoKey = null;
 
 const undoQueue = createUndoQueue({
-  commit: removeLibraryEntry,
-  restore: restoreLibraryEntry,
+  async commit({ source, kind, id }) {
+    const { receipt } = await requestLibraryWrite(ACTIONS.WRITE_LIBRARY, {
+      operation: 'remove', entry: { source, kind, id }
+    });
+    return receipt;
+  },
+  async restore({ source, kind, id }, receipt) {
+    if (receipt) await requestLibraryWrite(ACTIONS.WRITE_LIBRARY, {
+      operation: 'restore', entry: { source, kind, id }, receipt
+    });
+  },
   delay: UNDO_WINDOW_MS
 });
 
@@ -329,9 +335,11 @@ async function toggleFavorite(entry, button) {
   try {
     const match = await isFavorite(entry.original, entry.result);
     if (match) {
-      await removeFavorite(match.id);
+      await requestLibraryWrite(ACTIONS.REMOVE_FAVORITE, { id: match.id });
     } else {
-      await addFavorite({ type: entry.kind, originalText: entry.original, savedText: entry.result, direction: entry.direction });
+      await requestLibraryWrite(ACTIONS.ADD_FAVORITE, {
+        item: { type: entry.kind, originalText: entry.original, savedText: entry.result, direction: entry.direction }
+      });
     }
     button.setAttribute('aria-pressed', match ? 'false' : 'true');
     button.title = t(match ? 'libraryFavorite' : 'libraryUnfavorite', currentLang);
@@ -378,12 +386,6 @@ function handleCardAction(event) {
 // Clear all
 // ---------------------------------------------------------------------------
 
-const HISTORY_CLEARERS = {
-  translation: clearHistory,
-  polish: clearPolishHistory,
-  dictionary: clearDictionaryHistory
-};
-
 const CLEAR_TYPE_NAMES = {
   translation: 'clearTypeTranslation',
   polish: 'clearTypePolish',
@@ -414,6 +416,7 @@ function clearQuestion(scope) {
  * cleared from.
  */
 async function handleClearAll() {
+  const { tab, type } = state;
   const scope = filterEntries(tabEntries(), { type: activeType() });
   if (!scope.length) return;
   if (!confirm(clearQuestion(scope))) return;
@@ -423,14 +426,10 @@ async function handleClearAll() {
   await undoQueue.flush();
 
   try {
-    if (state.tab !== 'history') {
-      for (const entry of scope) await removeFavorite(entry.id);
-    } else if (state.type === 'all') {
-      await clearHistory();
-      await clearPolishHistory();
-      await clearDictionaryHistory();
+    if (tab !== 'history') {
+      await requestLibraryWrite(ACTIONS.WRITE_LIBRARY, { operation: 'clearFavorites', ids: scope.map(entry => entry.id) });
     } else {
-      await HISTORY_CLEARERS[state.type]();
+      await requestLibraryWrite(ACTIONS.WRITE_LIBRARY, { operation: 'clearHistory', kind: type });
     }
   } catch (error) {
     console.error('ParsiPad: could not clear the library', error);

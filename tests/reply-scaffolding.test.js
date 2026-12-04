@@ -66,6 +66,20 @@ describe('createScaffoldingGate', () => {
     expect(onDelta.mock.calls).toEqual([['سلام']]);
   });
 
+  it('keeps a closing wrapper out of the preview even when split across deltas', () => {
+    const onDelta = vi.fn();
+    const gate = createScaffoldingGate(onDelta);
+    for (const delta of ['<text>سلام<', '/Te', 'Xt>', '\n']) gate(delta);
+    expect(onDelta.mock.calls).toEqual([['سلام']]);
+  });
+
+  it('releases a held closing tag once it is followed by more translation', () => {
+    const onDelta = vi.fn();
+    const gate = createScaffoldingGate(onDelta);
+    for (const delta of ['Use ', '</te', 'xt>', ' in this example.']) gate(delta);
+    expect(onDelta.mock.calls.flat().join('')).toBe('Use </text> in this example.');
+  });
+
   it('releases a reply that merely starts with a different tag', () => {
     const onDelta = vi.fn();
     const gate = createScaffoldingGate(onDelta);

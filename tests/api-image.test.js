@@ -102,6 +102,15 @@ describe('translateImage', () => {
     expect(result).toMatchObject({ extractedText: '', translation: '', direction: 'unknown' });
   });
 
+  it.each([
+    { extractedText: 'Hello', translation: '  ', direction: 'en-fa' },
+    {},
+    { extractedText: '', translation: null, direction: 'unknown' }
+  ])('rejects an incomplete image reply instead of displaying it as a result', async (payload) => {
+    state.provider.vision.mockResolvedValue(reply(payload));
+    await expect(translateImage('base64', 'image/png')).rejects.toMatchObject({ code: 'PARSE_FAILED' });
+  });
+
   it('trims whitespace the model pads its fields with', async () => {
     state.provider.vision.mockResolvedValue(
       reply({ extractedText: '  Hello  ', translation: '  سلام  ', direction: 'en-fa' })

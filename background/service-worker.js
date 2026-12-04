@@ -3,9 +3,10 @@ import { isTooShortToPolish } from '../lib/polish-gate.js';
 import { lookupWord } from '../lib/dictionary.js';
 import { translateDocument } from '../lib/document-translator.js';
 import { translationCache } from '../lib/cache.js';
-import { hasApiKey, getDictionaryTranslationSettings, isTranslationCancelled, setTranslationCancelled, getSelectedProvider, getFavorites, addFavorite, removeFavorite, isFavorite, hasCompletedOnboarding, logUsageEvent, claimReviewPrompt, respondToReviewPrompt, runCacheMigrations, getTranslateOtherLanguages, getLanguage } from '../lib/storage.js';
+import { hasApiKey, getDictionaryTranslationSettings, getSelectedProvider, getFavorites, addFavorite, removeFavorite, isFavorite, hasCompletedOnboarding, logUsageEvent, claimReviewPrompt, respondToReviewPrompt, runCacheMigrations, getTranslateOtherLanguages, getLanguage } from '../lib/storage.js';
 import { detectLanguageCode, isSupportedLanguage, getTranslationInfo } from '../lib/language-detect.js';
 import { addToHistory, addToPolishHistory, addToDictionaryHistory, updatePolishVariant } from '../lib/history.js';
+import { applyLibraryWrite } from '../lib/library-actions.js';
 import { ACTIONS, PROVIDER_CONFIGS, ACTION_TYPES, ERROR_MESSAGES } from '../lib/constants.js';
 import { classifyMode, MODES } from '../lib/translation/mode.js';
 import { normalizeInput, normalizeForMode, normalizePersian } from '../lib/translation/normalize.js';
@@ -15,6 +16,18 @@ import { t } from '../lib/i18n.js';
 import { recordProviderHealth } from '../lib/provider-health.js';
 import { openSidebar, storeReviewsUrl } from '../lib/platform.js';
 import { SETTINGS_SECTIONS as SETTINGS_SECTION_IDS } from '../settings/sections.js';
+
+const oneShotDocuments = new Set();
+
+// The background is the Library's sole writer. Hold the queue across the
+// entire read-modify-write so another page can't replace a newer list.
+let libraryWrites = Promise.resolve();
+
+function enqueueLibraryWrite(write) {
+  const pending = libraryWrites.then(write);
+  libraryWrites = pending.catch(() => {});
+  return pending;
+}
 
 /**
  * Localized error payload for UI consumers.
@@ -67,11 +80,18 @@ async function handleMessage(message, sender) {
       // acknowledges it so the sender never sees an unknown action error.
       return { ok: true };
 
-    case ACTIONS.TRANSLATE_DOCUMENT:
-      return handleDocumentTranslation(message.content);
+    case ACTIONS.TRANSLATE_DOCUMENT: {
+      const controller = new AbortController();
+      oneShotDocuments.add(controller);
+      try {
+        return await handleDocumentTranslation(message.content, { signal: controller.signal });
+      } finally {
+        oneShotDocuments.delete(controller);
+      }
+    }
 
     case ACTIONS.CANCEL_DOCUMENT_TRANSLATION:
-      await setTranslationCancelled(true);
+      for (const controller of oneShotDocuments) controller.abort();
       return { cancelled: true };
 
     case ACTIONS.TRANSLATE_IMAGE:
@@ -84,10 +104,13 @@ async function handleMessage(message, sender) {
       return handleRegeneratePolishVariant(message.text, message.variant, message.historyId, message.previous);
 
     case ACTIONS.ADD_FAVORITE:
-      return handleAddFavorite(message.item);
+      return enqueueLibraryWrite(() => handleAddFavorite(message.item));
 
     case ACTIONS.REMOVE_FAVORITE:
-      return handleRemoveFavorite(message.id, message.originalText, message.savedText);
+      return enqueueLibraryWrite(() => handleRemoveFavorite(message.id, message.originalText, message.savedText));
+
+    case ACTIONS.WRITE_LIBRARY:
+      return enqueueLibraryWrite(() => applyLibraryWrite(message));
 
     case ACTIONS.GET_FAVORITES:
       return { favorites: await getFavorites() };
@@ -302,7 +325,9 @@ async function handleTranslate(payload, { signal, onDelta } = {}) {
   if (!result.truncated) {
     await translationCache.set(prep.keyParts, result);
   }
-  await addToHistory({ original: prep.sourceText, translation: result.translation, direction: result.direction, mode: prep.mode, result });
+  await enqueueLibraryWrite(() => addToHistory({
+    original: prep.sourceText, translation: result.translation, direction: result.direction, mode: prep.mode, result
+  }));
   await logUsageEvent({
     action: ACTION_TYPES.TRANSLATE, provider: prep.providerId,
     inputTokens: raw.inputTokens || 0,
@@ -364,7 +389,7 @@ async function handlePolish(text) {
   const result = await polish(text);
 
   // Add to polish history
-  await addToPolishHistory(text, result.professional, result.conversational, result.concise);
+  await enqueueLibraryWrite(() => addToPolishHistory(text, result.professional, result.conversational, result.concise));
 
   // Log analytics event
   await logUsageEvent({
@@ -429,7 +454,7 @@ async function handleDictionaryLookup(word, sourceLang = 'auto') {
   const result = await lookupWord(cleanWord, sourceLang, showTranslation);
 
   // Add to dictionary history
-  await addToDictionaryHistory(cleanWord, result);
+  await enqueueLibraryWrite(() => addToDictionaryHistory(cleanWord, result));
 
   // Log analytics event
   await logUsageEvent({
@@ -449,23 +474,15 @@ async function handleDictionaryLookup(word, sourceLang = 'auto') {
  * @param {string} content - Document content to translate
  * @returns {Promise<Object>}
  */
-async function handleDocumentTranslation(content, onProgress = () => {}) {
+async function handleDocumentTranslation(content, { signal, onProgress }) {
   if (!content || content.trim().length === 0) {
     throw new Error('No content provided for translation');
   }
 
-  // Reset cancellation flag before starting
-  await setTranslationCancelled(false);
-
   // Get current provider info
   const providerId = await getSelectedProvider();
 
-  // Translate document with cancellation check and progress streaming
-  const result = await translateDocument(
-    content,
-    onProgress,
-    isTranslationCancelled
-  );
+  const result = await translateDocument(content, onProgress, signal);
 
   // Log analytics event
   if (!result.cancelled) {
@@ -483,7 +500,7 @@ async function handleDocumentTranslation(content, onProgress = () => {}) {
     totalChunks: result.totalChunks,
     totalInputTokens: result.totalInputTokens,
     totalOutputTokens: result.totalOutputTokens,
-    cancelled: result.cancelled || false
+    cancelled: signal.aborted
   };
 }
 
@@ -496,38 +513,36 @@ async function handleDocumentTranslation(content, onProgress = () => {}) {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'translate-document') return;
 
-  let cancelled = false;
-  port.onDisconnect.addListener(() => {
-    // If the popup closes mid-translation, cancel so the background worker
-    // doesn't keep burning tokens for a UI nobody will see.
-    cancelled = true;
-    setTranslationCancelled(true).catch(() => {});
-  });
+  const controller = new AbortController();
+  let started = false;
+  port.onDisconnect.addListener(() => controller.abort());
+  const post = (message) => {
+    try { port.postMessage(message); } catch { /* port closed */ }
+  };
 
   port.onMessage.addListener(async (msg) => {
     if (msg?.action === 'cancel') {
-      cancelled = true;
-      await setTranslationCancelled(true);
+      controller.abort();
       return;
     }
 
+    if (started) return;
     if (msg?.action !== 'start' || typeof msg.content !== 'string') {
-      port.postMessage({ type: 'error', error: 'Invalid request' });
+      post({ type: 'error', error: 'Invalid request' });
       return;
     }
+    started = true;
 
     try {
-      const result = await handleDocumentTranslation(msg.content, (current, total, percent) => {
-        if (cancelled) return;
-        try {
-          port.postMessage({ type: 'progress', current, total, percent });
-        } catch {
-          // Port closed; nothing to do.
+      const result = await handleDocumentTranslation(msg.content, {
+        signal: controller.signal,
+        onProgress(current, total, percent) {
+          post({ type: 'progress', current, total, percent });
         }
       });
-      try { port.postMessage({ type: 'done', ...result }); } catch { /* port closed */ }
+      post({ type: 'done', ...result });
     } catch (err) {
-      try { port.postMessage({ type: 'error', error: err.message || 'Translation failed' }); } catch { /* port closed */ }
+      post({ type: 'error', ...await localizeError(err) });
     }
   });
 });
@@ -631,7 +646,7 @@ async function handleRegeneratePolishVariant(text, variant, historyId, previous 
 
   // Update history if historyId provided
   if (historyId) {
-    await updatePolishVariant(historyId, variant, result.text);
+    await enqueueLibraryWrite(() => updatePolishVariant(historyId, variant, result.text));
   }
 
   // Log analytics event

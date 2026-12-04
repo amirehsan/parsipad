@@ -135,7 +135,39 @@ describe('Doc & Image drop zone', () => {
     expect(shown('.image-section')).toBe(true);
     expect(shown('.document-section')).toBe(false);
     expect($('#drop-zone').classList.contains('is-dragover')).toBe(false);
-    expect($('#status-line').textContent).toBe(en.imageReady);
+    await vi.waitFor(() => expect($('#status-line').textContent).toBe(en.imageReady));
+  });
+
+  it('returns to the drop zone with an error when the image file cannot be read', async () => {
+    await openDocImage();
+    vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function () {
+      queueMicrotask(() => this.dispatchEvent(new Event('error')));
+    });
+    choose(imageFile());
+
+    await vi.waitFor(() => expect(shown('#drop-zone')).toBe(true));
+    expect($('#error-message').textContent).toBe(en.imageReadFailed);
+    expect(shown('#translate-image-btn')).toBe(false);
+    expect(document.activeElement).toBe($('#drop-zone'));
+  });
+
+  it('translates the image bytes already read for the preview', async () => {
+    await openDocImage();
+    const read = vi.spyOn(FileReader.prototype, 'readAsDataURL');
+    chrome.runtime.sendMessage.mockImplementation(async message => message.action === 'TRANSLATE_IMAGE'
+      ? { extractedText: 'Hello', translation: 'سلام', direction: 'en-fa' }
+      : {});
+    choose(imageFile());
+    await vi.waitFor(() => expect(shown('#translate-image-btn')).toBe(true));
+    $('#translate-image-btn').click();
+
+    await vi.waitFor(() => expect(shown('#image-result')).toBe(true));
+    expect($('#image-translation').textContent).toBe('سلام');
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'TRANSLATE_IMAGE', mimeType: 'image/png', imageData: expect.any(String)
+    }));
+    expect(read).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect($('#translate-image-btn').disabled).toBe(false));
   });
 
   it('takes a drop anywhere in Doc & Image, not only on the zone', async () => {

@@ -5,7 +5,7 @@ Translate anything on the page
 
 Rest your pointer on a paragraph and click the small icon. The translation appears right underneath, so you read both languages together and the original page is never changed. Select a word or a passage and ParsiPad reads the sentence around it first, so you get the meaning that fits, with pronunciation and examples.
 
-Translate a whole page in place. ParsiPad tells you how many paragraphs there are and roughly what it will cost before it starts, shows progress, and lets you switch back to the original at any time. Drag a box over text you cannot select, drop in an image or a text file, or keep the side panel open while you browse. Direction is detected automatically, Persian to English or English to Persian.
+Translate a whole page in place. ParsiPad tells you how many paragraphs there are and roughly what it will cost before it starts, shows progress, and lets you switch back to the original at any time. Drag a box over text you cannot select, drop in an image or a text file, or keep the side panel open while you browse. Text-file translation shows progress as each part finishes, and you can cancel while it runs. Direction is detected automatically, Persian to English or English to Persian.
 
 Shortcuts: Alt+B for the paragraph under your pointer, Alt+T for a selection, Alt+P for the whole page, Alt+S for a screenshot region, Alt+D for the dictionary.
 

@@ -28,6 +28,7 @@ import {
 } from '../lib/storage.js';
 import { PROVIDERS, PROVIDER_CONFIGS, STORAGE_KEYS, ACTIONS } from '../lib/constants.js';
 import { translationCache } from '../lib/cache.js';
+import { requestLibraryWrite } from '../lib/library-client.js';
 import { t, applyTranslations } from '../lib/i18n.js';
 import { renderKeyHelp, describeKeyTest, keyTestErrorResult, isKeyRejected, renderKeyTest, setKeyRevealed } from '../lib/key-help.js';
 import { COMMAND_DESCRIPTIONS, getBoundShortcuts, shortcutKeys } from '../shared/shortcuts.js';
@@ -1115,19 +1116,6 @@ function validateBackupFile(data) {
 }
 
 /**
- * Merge arrays by unique identifier
- * @param {Array} existing - Existing array
- * @param {Array} imported - Imported array
- * @param {string} idField - Field to use as unique identifier
- * @returns {Array}
- */
-function mergeArraysById(existing, imported, idField = 'id') {
-  const existingIds = new Set(existing.map(item => item[idField]));
-  const newItems = imported.filter(item => !existingIds.has(item[idField]));
-  return [...newItems, ...existing]; // New items first, then existing
-}
-
-/**
  * Merge cache objects
  * @param {Object} existing - Existing cache
  * @param {Object} imported - Imported cache
@@ -1172,66 +1160,13 @@ async function processImportFile(event) {
       return;
     }
 
-    let totalImported = 0;
     const { data } = importedData;
-
-    // Import favorites
-    if (data.favorites && data.favorites.length > 0) {
-      if (isReplace) {
-        await chrome.storage.local.set({ [STORAGE_KEYS.favorites]: data.favorites });
-        totalImported += data.favorites.length;
-      } else {
-        const existing = await getFavorites();
-        const merged = mergeArraysById(existing, data.favorites, 'id');
-        await chrome.storage.local.set({ [STORAGE_KEYS.favorites]: merged });
-        totalImported += data.favorites.length;
-      }
-    }
-
-    // Import translation history
-    if (data.translationHistory && data.translationHistory.length > 0) {
-      if (isReplace) {
-        await chrome.storage.local.set({ [STORAGE_KEYS.translationHistory]: data.translationHistory });
-        totalImported += data.translationHistory.length;
-      } else {
-        const existing = await getHistory();
-        const merged = mergeArraysById(existing, data.translationHistory, 'id');
-        // Limit to 50 items (MAX_HISTORY_SIZE)
-        await chrome.storage.local.set({
-          [STORAGE_KEYS.translationHistory]: merged.slice(0, 50)
-        });
-        totalImported += data.translationHistory.length;
-      }
-    }
-
-    // Import polish history
-    if (data.polishHistory && data.polishHistory.length > 0) {
-      if (isReplace) {
-        await chrome.storage.local.set({ [STORAGE_KEYS.polishHistory]: data.polishHistory });
-        totalImported += data.polishHistory.length;
-      } else {
-        const existing = await getPolishHistory();
-        const merged = mergeArraysById(existing, data.polishHistory, 'id');
-        await chrome.storage.local.set({
-          [STORAGE_KEYS.polishHistory]: merged.slice(0, 50)
-        });
-        totalImported += data.polishHistory.length;
-      }
-    }
-
-    // Import dictionary history
-    if (data.dictionaryHistory && data.dictionaryHistory.length > 0) {
-      if (isReplace) {
-        await chrome.storage.local.set({ [STORAGE_KEYS.dictionaryHistory]: data.dictionaryHistory });
-        totalImported += data.dictionaryHistory.length;
-      } else {
-        const existing = await getDictionaryHistory();
-        const merged = mergeArraysById(existing, data.dictionaryHistory, 'id');
-        await chrome.storage.local.set({
-          [STORAGE_KEYS.dictionaryHistory]: merged.slice(0, 50)
-        });
-        totalImported += data.dictionaryHistory.length;
-      }
+    const { favorites, translationHistory, polishHistory, dictionaryHistory } = data;
+    const backup = { favorites, translationHistory, polishHistory, dictionaryHistory };
+    let totalImported = 0;
+    if (Object.values(backup).some(list => list?.length)) {
+      const { count } = await requestLibraryWrite(ACTIONS.WRITE_LIBRARY, { operation: 'import', backup, replace: isReplace });
+      totalImported += count;
     }
 
     // Import caches
