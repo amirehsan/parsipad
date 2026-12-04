@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.12.2] - 2026-12-02
+
 ### Fixed
 - **Text-file translation reports when a reply is cut off.** A provider could stop halfway through a chunk and ParsiPad would offer the partial text as a finished file. The progress bar now counts completed chunks, a cut-off reply shows an error, and Cancel stops the active request even during the final chunk.
 - **Overlapping Library writes keep both entries.** Two translations or favorite saves finishing together could overwrite one another. The background now processes Library writes in order, including deletes, Undo and backup import.
