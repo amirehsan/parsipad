@@ -82,4 +82,16 @@ describe('withRetry', () => {
     await withRetry(fetchFn, { timeoutMs: 1000 });
     expect(fetchFn).toHaveBeenCalledOnce();
   });
+
+  it.runIf(typeof AbortSignal.any === 'function')('propagates a caller abort after the response headers arrive', async () => {
+    const controller = new AbortController();
+    const fetchFn = vi.fn(async () => jsonResponse({ ok: true }));
+    await withRetry(fetchFn, { signal: controller.signal });
+
+    controller.abort();
+
+    const [[attemptSignal]] = fetchFn.mock.calls;
+    expect(attemptSignal.aborted).toBe(true);
+    expect(attemptSignal.reason).toBe(controller.signal.reason);
+  });
 });

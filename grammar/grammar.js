@@ -1,4 +1,5 @@
-import { getLanguage, addFavorite, isFavorite, removeFavorite, getTheme, setTheme } from '../lib/storage.js';
+import { getLanguage, isFavorite, getTheme, setTheme } from '../lib/storage.js';
+import { requestLibraryWrite } from '../lib/library-client.js';
 import { ACTIONS } from '../lib/constants.js';
 import { t, applyTranslations } from '../lib/i18n.js';
 import { setSafeInnerHTML } from '../lib/sanitize.js';
@@ -765,22 +766,23 @@ async function handleSave() {
 
   try {
     if (isSaved) {
-      await removeFavorite(savedRecordId || favoriteId);
+      await requestLibraryWrite(ACTIONS.REMOVE_FAVORITE, { id: savedRecordId || favoriteId });
       savedRecordId = '';
       isSaved = false;
     } else {
-      await addFavorite({
-        id: favoriteId,
-        type: 'grammar',
-        originalText: originalText,
-        savedText: translation,
-        lesson: {
-          title: lessonData.lessonTitle,
-          points: lessonData.grammarPoints,
-          relatedPatterns: lessonData.relatedPatterns
-        },
-        direction: direction,
-        timestamp: Date.now()
+      await requestLibraryWrite(ACTIONS.ADD_FAVORITE, {
+        item: {
+          id: favoriteId,
+          type: 'grammar',
+          originalText,
+          savedText: translation,
+          lesson: {
+            title: lessonData.lessonTitle,
+            points: lessonData.grammarPoints,
+            relatedPatterns: lessonData.relatedPatterns
+          },
+          direction
+        }
       });
       isSaved = true;
       showSaveNotification();

@@ -5,6 +5,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import { translations } from '../lib/i18n.js';
+import { ACTIONS } from '../lib/constants.js';
+import { applyLibraryWrite } from '../lib/library-actions.js';
+import { addFavorite, removeFavorite } from '../lib/storage.js';
 
 /**
  * The Library page driven through its own markup, with chrome.storage held in
@@ -48,6 +51,14 @@ function installChrome() {
   sidePanelOpen = vi.fn().mockResolvedValue(undefined);
   sessionSet = vi.fn().mockResolvedValue(undefined);
   globalThis.chrome = {
+    runtime: {
+      async sendMessage(message) {
+        if (message.action === ACTIONS.WRITE_LIBRARY) return applyLibraryWrite(message);
+        if (message.action === ACTIONS.ADD_FAVORITE) return { favorite: await addFavorite(message.item) };
+        if (message.action === ACTIONS.REMOVE_FAVORITE) return { success: await removeFavorite(message.id) };
+        return {};
+      }
+    },
     storage: {
       local: {
         get: vi.fn(async (key) => {
@@ -322,6 +333,7 @@ describe('library page: clear all', () => {
     expect(asked()).toMatch(/جستجوهای فرهنگ لغت/);
     expect(asked()).toMatch(/پنهان/);
     expect(asked()).not.toMatch(/\{/);
+    await vi.waitFor(() => expect($('#library-clear').hidden).toBe(true));
   });
 });
 

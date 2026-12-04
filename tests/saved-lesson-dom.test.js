@@ -5,6 +5,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import { translations } from '../lib/i18n.js';
+import { ACTIONS } from '../lib/constants.js';
+import { addFavorite, removeFavorite } from '../lib/storage.js';
 
 /**
  * The grammar page opened from the Library with ?saved=<id>: it renders the
@@ -39,7 +41,11 @@ let initListeners;
 
 async function openGrammar(search, favorites, { failFavorites = false } = {}) {
   store = { favorites };
-  sendMessage = vi.fn().mockResolvedValue({ error: 'GRAMMAR_TIMEOUT' });
+  sendMessage = vi.fn(async (message) => {
+    if (message.action === ACTIONS.ADD_FAVORITE) return { favorite: await addFavorite(message.item) };
+    if (message.action === ACTIONS.REMOVE_FAVORITE) return { success: await removeFavorite(message.id) };
+    return { error: 'GRAMMAR_TIMEOUT' };
+  });
   globalThis.chrome = {
     storage: {
       local: {

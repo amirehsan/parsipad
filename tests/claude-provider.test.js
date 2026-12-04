@@ -76,7 +76,7 @@ describe('ClaudeProvider', () => {
   it('vision() drops temperature, turns thinking off, and reports truncation', async () => {
     globalThis.fetch = vi.fn(async (_url, init) => {
       requests.push(JSON.parse(init.body));
-      return jsonResponse({ content: [{ text: '{}' }], stop_reason: 'max_tokens', usage: {} });
+      return jsonResponse({ content: [{ type: 'text', text: '{}' }], stop_reason: 'max_tokens', usage: {} });
     });
     const result = await provider.vision({
       systemPrompt: 's', userPrompt: 'u', imageBase64: 'x', mimeType: 'image/png',
@@ -87,6 +87,16 @@ describe('ClaudeProvider', () => {
     expect(requests[0].output_config.format.type).toBe('json_schema');
     expect(requests[0].max_tokens).toBe(4096);
     expect(result.truncated).toBe(true);
+  });
+
+  it('reads image translation text from all text blocks in the reply', async () => {
+    globalThis.fetch = vi.fn(async () => jsonResponse({ content: [
+      { type: 'thinking', thinking: 'Internal reasoning' },
+      { type: 'text', text: '{"translation":' },
+      { type: 'text', text: '"سلام"}' }
+    ] }));
+    const result = await provider.vision({ systemPrompt: 's', userPrompt: 'u', imageBase64: 'x', mimeType: 'image/png', apiKey: 'k' });
+    expect(result.text).toBe('{"translation":"سلام"}');
   });
 });
 

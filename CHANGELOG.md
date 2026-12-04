@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Text-file translation reports when a reply is cut off.** A provider could stop halfway through a chunk and ParsiPad would offer the partial text as a finished file. The progress bar now counts completed chunks, a cut-off reply shows an error, and Cancel stops the active request even during the final chunk.
+- **Overlapping Library writes keep both entries.** Two translations or favorite saves finishing together could overwrite one another. The background now processes Library writes in order, including deletes, Undo and backup import.
+- **The live translation keeps wrapper tags off the screen.** A closing tag could flash at the end of a streamed reply. ParsiPad now holds it back while checking whether more translated text follows.
+- **Image translation reports why it stopped.** If an attached file cannot be read, the upload area returns with an error. A provider reply that extracts text without translating it now asks you to retry. Claude image translation reads all text blocks in the reply.
+
 ## [3.12.1] - 2026-10-30
 
 ### Fixed

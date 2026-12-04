@@ -16,17 +16,9 @@ const js = fs.readFileSync(path.join(root, 'library/library.js'), 'utf8');
 const body = js.slice(js.indexOf('async function handleClearAll'), js.indexOf('\n}\n', js.indexOf('async function handleClearAll')));
 
 describe('Library clear all', () => {
-  it('clears dictionary history along with translations and polishes', () => {
-    expect(js).toMatch(/import \{[^}]*\bclearDictionaryHistory\b[^}]*\} from '\.\.\/lib\/history\.js'/);
-    const all = body.slice(body.indexOf("} else if (state.type === 'all') {"), body.indexOf('} else {', body.indexOf("} else if (state.type === 'all') {")));
-    expect(all).toMatch(/await clearHistory\(\)/);
-    expect(all).toMatch(/await clearPolishHistory\(\)/);
-    expect(all).toMatch(/await clearDictionaryHistory\(\)/);
-  });
-
   it('asks first, in words that name every kind of history', () => {
     expect(body.indexOf('confirm(')).toBeGreaterThan(-1);
-    expect(body.indexOf('confirm(')).toBeLessThan(body.indexOf('clearHistory()'));
+    expect(body.indexOf('confirm(')).toBeLessThan(body.indexOf('requestLibraryWrite('));
     const keys = ['confirmClearAllHistory', 'confirmClearHistoryType', 'confirmClearFavorites', 'confirmClearFavoritesType', 'confirmClearLessons'];
     for (const key of keys) {
       expect(js, key).toMatch(new RegExp(`'${key}'`));
@@ -38,6 +30,6 @@ describe('Library clear all', () => {
 
   it('closes pending undo windows before clearing', () => {
     expect(body.indexOf('undoQueue.flush()')).toBeGreaterThan(-1);
-    expect(body.indexOf('undoQueue.flush()')).toBeLessThan(body.indexOf('clearHistory()'));
+    expect(body.indexOf('undoQueue.flush()')).toBeLessThan(body.indexOf('requestLibraryWrite('));
   });
 });

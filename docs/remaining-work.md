@@ -58,8 +58,6 @@ deferred items below come from that.
 - "Open in side panel" is dropped after 60 s if the panel shows Practice.
 - At 375 px the Library's direction menu keeps its narrow width.
 - The Library and Practice page titles are English in both languages.
-- History and favorites lists can lose a write when two contexts change them
-  at the same moment (service worker, another Library tab, the popup).
 
 ### Settings and Welcome
 

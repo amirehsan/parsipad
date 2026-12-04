@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 
 /**
  * Harness for background/service-worker.js.
@@ -33,6 +33,8 @@ import { translationCache } from '../lib/cache.js';
 import { setLanguage } from '../lib/storage.js';
 import { t } from '../lib/i18n.js';
 import { errorI18nKey, ERROR_CODES, TranslationError } from '../lib/translation/errors.js';
+import { ACTIONS, PROVIDERS, STORAGE_KEYS } from '../lib/constants.js';
+import { getProviderById } from '../lib/providers/index.js';
 
 const store = new Map();
 let captured;
@@ -64,19 +66,19 @@ function installChromeStub() {
     storage: {
       local: {
         async get(keys) {
-          if (keys === undefined || keys === null) return Object.fromEntries(store);
-          if (typeof keys === 'string') return store.has(keys) ? { [keys]: store.get(keys) } : {};
+          if (keys === undefined || keys === null) return structuredClone(Object.fromEntries(store));
+          if (typeof keys === 'string') return store.has(keys) ? { [keys]: structuredClone(store.get(keys)) } : {};
           if (Array.isArray(keys)) {
             const out = {};
             for (const key of keys) {
-              if (store.has(key)) out[key] = store.get(key);
+              if (store.has(key)) out[key] = structuredClone(store.get(key));
             }
             return out;
           }
           return {};
         },
         async set(obj) {
-          for (const [key, value] of Object.entries(obj)) store.set(key, value);
+          for (const [key, value] of Object.entries(obj)) store.set(key, structuredClone(value));
         },
         async remove(key) {
           if (Array.isArray(key)) key.forEach((k) => store.delete(k));
@@ -152,6 +154,101 @@ beforeAll(async () => {
 beforeEach(() => {
   store.clear();
   translate.mockReset();
+});
+
+describe('document translation port', () => {
+  const reply = { text: 'ترجمه', inputTokens: 7, outputTokens: 2, truncated: false };
+  const start = { action: 'start', content: 'This file has one short chunk.' };
+  let complete;
+
+  beforeEach(() => {
+    store.set(STORAGE_KEYS.selectedProvider, PROVIDERS.CLAUDE);
+    store.set(STORAGE_KEYS.apiKey, 'test-key');
+    complete = vi.spyOn(getProviderById(PROVIDERS.CLAUDE), 'complete');
+  });
+
+  afterEach(() => complete.mockRestore());
+
+  it('reports completed chunks and never reports a truncated reply as done', async () => {
+    let finish;
+    complete.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const port = connectPort('translate-document');
+    const run = port._messageHandler(start);
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(port._posted).toEqual([]);
+
+    finish({ ...reply, truncated: true });
+    await run;
+    expect(port._posted).toEqual([{
+      type: 'error', error: t(errorI18nKey(ERROR_CODES.TRUNCATED), 'en'), errorCode: ERROR_CODES.TRUNCATED
+    }]);
+  });
+
+  it.each(['Cancel', 'disconnect'])('%s aborts the final chunk without interrupting another document', async (stop) => {
+    complete.mockImplementationOnce(({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    let finish;
+    complete.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const first = connectPort('translate-document');
+    const second = connectPort('translate-document');
+    const firstRun = first._messageHandler(start);
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    const secondRun = second._messageHandler(start);
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(2));
+    const [firstSignal, secondSignal] = complete.mock.calls.map(([options]) => options.signal);
+
+    if (stop === 'Cancel') await first._messageHandler({ action: 'cancel' });
+    else first._disconnectHandlers.forEach(disconnect => disconnect());
+    expect(firstSignal.aborted).toBe(true);
+    expect(secondSignal.aborted).toBe(false);
+    await firstRun;
+    expect(first._posted).toEqual([expect.objectContaining({ type: 'done', cancelled: true, chunks: 0 })]);
+    expect(second._posted).toEqual([]);
+
+    finish(reply);
+    await secondRun;
+    expect(second._posted).toEqual([
+      { type: 'progress', current: 1, total: 1, percent: 100 },
+      expect.objectContaining({ type: 'done', cancelled: false, translation: reply.text })
+    ]);
+  });
+});
+
+describe('overlapping Library writes', () => {
+  afterEach(() => {
+    if (vi.isMockFunction(Date.now)) Date.now.mockRestore();
+    if (vi.isMockFunction(chrome.storage.local.set)) chrome.storage.local.set.mockRestore();
+  });
+
+  it('keeps both translations even when both finish in the same millisecond', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(123456);
+    translate.mockResolvedValue({ translation: 'ترجمه', inputTokens: 1, outputTokens: 1 });
+    await Promise.all(['Good morning', 'Good evening'].map(text => sendMessage({
+      action: ACTIONS.TRANSLATE, text, sourceLang: 'auto', mode: 'text'
+    })));
+
+    const entries = await getHistory();
+    expect(entries.map(entry => entry.original).sort()).toEqual(['Good evening', 'Good morning']);
+    expect(new Set(entries.map(entry => entry.id)).size).toBe(2);
+  });
+
+  it('keeps a favorite saved during a backup import and continues after a failed write', async () => {
+    const imported = { id: 'imported', type: 'translation', originalText: 'Hello', savedText: 'سلام' };
+    const fresh = { id: 'fresh', type: 'translation', originalText: 'Welcome', savedText: 'خوش آمدید' };
+    const failure = vi.spyOn(chrome.storage.local, 'set').mockRejectedValueOnce(new Error('quota exceeded'));
+    const results = await Promise.all([
+      sendMessage({ action: ACTIONS.ADD_FAVORITE, item: { ...fresh, id: 'failed' } }),
+      sendMessage({ action: ACTIONS.WRITE_LIBRARY, operation: 'import', backup: { favorites: [imported] } }),
+      sendMessage({ action: ACTIONS.ADD_FAVORITE, item: fresh })
+    ]);
+
+    expect(failure).toHaveBeenCalledTimes(3);
+    expect(results).toEqual([
+      expect.objectContaining({ error: 'quota exceeded' }), { count: 1 }, expect.objectContaining({ success: true })
+    ]);
+    expect(store.get(STORAGE_KEYS.favorites).map(entry => entry.id)).toEqual(['fresh', 'imported']);
+  });
 });
 
 describe('the New Tab settings survive an update', () => {
