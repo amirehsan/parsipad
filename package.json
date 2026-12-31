@@ -47,14 +47,14 @@
   "devDependencies": {
     "@fontsource/inter": "^5.2.8",
     "@fontsource/vazirmatn": "^5.2.8",
-    "esbuild": "^0.24.2",
+    "esbuild": "^0.28.2",
     "eslint": "^9.39.3",
-    "globals": "^17.3.0",
+    "globals": "^17.15.1",
     "happy-dom": "^20.11.6",
     "vitest": "^2.1.9",
-    "web-ext": "^10.8.0"
+    "web-ext": "^10.10.0"
   },
   "dependencies": {
-    "dompurify": "^3.4.3"
+    "dompurify": "^3.5.2"
   }
 }
